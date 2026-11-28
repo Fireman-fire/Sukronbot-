@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BalanceBot Tuning</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--tx:#1b1f24;--mu:#6b7480;--ln:#e2e5ea;--ac:#2563eb;--c1:#2563eb;--c2:#ef4444;--c3:#16a34a;--c4:#f59e0b;--c5:#8b5cf6;color-scheme:light;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1318;--card:#181e26;--tx:#e8ebef;--mu:#8b95a3;--ln:#2a323d;--ac:#5b8cff;--c1:#5b8cff;--c2:#f87171;--c3:#4ade80;--c4:#fbbf24;--c5:#a78bfa;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1318;--card:#181e26;--tx:#e8ebef;--mu:#8b95a3;--ln:#2a323d;--ac:#5b8cff;--c1:#5b8cff;--c2:#f87171;--c3:#4ade80;--c4:#fbbf24;--c5:#a78bfa;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:10px;max-width:900px;margin:0 auto}
+header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+h1{font-size:17px;margin:0;flex:1;min-width:140px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--mu);display:inline-block;margin-right:6px}
+.dot.on{background:var(--c3)}
+button{font:inherit;border:1px solid var(--ln);background:var(--card);color:var(--tx);border-radius:8px;padding:8px 12px;cursor:pointer}
+button.p{background:var(--ac);color:#fff;border-color:var(--ac)}
+button.r{background:var(--c2);color:#fff;border-color:var(--c2)}
+button:active{opacity:.7}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:10px;margin-bottom:10px}
+.card h2{font-size:13px;margin:0 0 6px;color:var(--mu);font-weight:600}
+canvas{width:100%;height:170px;display:block}
+.ro{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}
+.ro div{background:var(--card);border:1px solid var(--ln);border-radius:10px;padding:6px 8px}
+.ro small{color:var(--mu);display:block;font-size:11px}
+.ro b{font-size:18px;font-variant-numeric:tabular-nums}
+.g{display:grid;grid-template-columns:48px 1fr;gap:6px 8px;align-items:center}
+.g .row{display:flex;gap:4px}
+.g input{flex:1;min-width:0;font:inherit;text-align:center;border:1px solid var(--ln);border-radius:8px;background:var(--bg);color:var(--tx);padding:8px 4px}
+.g button{width:44px;padding:8px 0}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+pre{margin:0;max-height:110px;overflow:auto;font-size:12px;color:var(--mu);white-space:pre-wrap}
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="dot" id="dot"></span><span id="st">Belum terhubung</span></h1>
+  <button class="p" id="bc">Hubungkan</button>
+  <button id="bd">Demo</button>
+  <button id="bp">Jeda</button>
+</header>
+
+<div class="ro">
+  <div><small>Sudut (°)</small><b id="rA">–</b></div>
+  <div><small>Output</small><b id="rO">–</b></div>
+  <div><small>Kecepatan</small><b id="rV">–</b></div>
+  <div><small>Status</small><b id="rS">–</b></div>
+</div>
+
+<div class="card"><h2>Sudut dan target (°)</h2><canvas id="c1"></canvas></div>
+<div class="card"><h2>Output PID dan komponen P / I / D</h2><canvas id="c2"></canvas></div>
+<div class="card"><h2>Kecepatan roda dan laju gyro</h2><canvas id="c3"></canvas></div>
+
+<div class="card">
+  <h2>Gain dan setpoint (ketuk − / + atau ketik lalu Enter)</h2>
+  <div class="g" id="gains"></div>
+</div>
+
+<div class="card">
+  <div class="btns">
+    <button class="p" data-c="start">Start</button>
+    <button class="r" data-c="stop">Stop</button>
+    <button data-c="kalib">Kalibrasi gyro</button>
+    <button data-c="pid">Baca nilai</button>
+  </div>
+</div>
+<div class="card"><h2>Log robot</h2><pre id="log"></pre></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',RXU='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TXU='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const WIN=10, K=['t','a','tg','gy','o','p','i','d','v'];
+const S={};K.forEach(k=>S[k]=[]);
+let rx=null,dev=null,buf='',tOff=0,lastT=null,paused=false,demo=null,q=Promise.resolve();
+
+function log(m){const l=$('#log');l.textContent+=m+'\n';const a=l.textContent.split('\n');if(a.length>40)l.textContent=a.slice(-40).join('\n');l.scrollTop=1e9}
+function setSt(on,t){$('#dot').className='dot'+(on?' on':'');$('#st').textContent=t;$('#bc').textContent=on?'Putuskan':'Hubungkan'}
+
+// ---- data ----
+function push(f){
+  let t=f[0];if(lastT!==null&&t<lastT-1000)tOff+=1e6;lastT=t;
+  const v=[(t+tOff)/1000,f[1]/100,f[2]/100,f[3]/10,f[4],f[5],f[6],f[7],f[8]/100];
+  if(!paused)K.forEach((k,i)=>S[k].push(v[i]));
+  const lim=WIN*30;K.forEach(k=>{if(S[k].length>lim)S[k].splice(0,S[k].length-lim)});
+  $('#rA').textContent=v[1].toFixed(1);$('#rO').textContent=f[4];$('#rV').textContent=v[8].toFixed(2);
+  $('#rS').textContent=!(f[9]&2)?'Mati':(f[9]&1)?'Seimbang':'Menunggu';
+}
+function parseLine(l){
+  l=l.trim();if(!l)return;
+  if(l[0]==='D'&&l[1]===','){const f=l.split(',').slice(1).map(Number);if(f.length===10&&f.every(isFinite))push(f);return}
+  log(l);
+  const re=/(kp|ki|kd|kv|trim)\s*=\s*(-?[\d.]+)/gi;let m;
+  while((m=re.exec(l))){const e=$('#in_'+m[1].toLowerCase());if(e&&document.activeElement!==e)e.value=m[2]}
+}
+function onData(u){buf+=new TextDecoder().decode(u);let i;while((i=buf.indexOf('\n'))>=0){parseLine(buf.slice(0,i));buf=buf.slice(i+1)}if(buf.length>200)buf=''}
+
+// ---- kirim ----
+function send(c){
+  if(demo){log('(demo) '+c);return}
+  if(!rx){log('Belum terhubung');return}
+  q=q.then(()=>rx.writeValueWithoutResponse(new TextEncoder().encode(c+'\n'))).catch(e=>log('Gagal kirim: '+e.message));
+}
+
+// ---- BLE ----
+async function connect(){
+  if(!navigator.bluetooth){log('Browser tidak mendukung Web Bluetooth. Pakai Chrome (Android atau desktop).');return}
+  try{
+    stopDemo();
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[NUS]},{namePrefix:'BalanceBot'}],optionalServices:[NUS]});
+    dev.addEventListener('gattserverdisconnected',()=>{rx=null;setSt(false,'Terputus')});
+    setSt(false,'Menghubungkan…');
+    const srv=await dev.gatt.connect(),svc=await srv.getPrimaryService(NUS);
+    rx=await svc.getCharacteristic(RXU);
+    const tx=await svc.getCharacteristic(TXU);
+    tx.addEventListener('characteristicvaluechanged',e=>onData(new Uint8Array(e.target.value.buffer)));
+    await tx.startNotifications();
+    setSt(true,'Terhubung: '+(dev.name||'robot'));
+    send('stream 1');send('pid');
+  }catch(e){setSt(false,'Belum terhubung');log('Gagal: '+e.message)}
+}
+function disconnect(){if(dev&&dev.gatt.connected){try{send('stream 0')}catch(e){}setTimeout(()=>dev.gatt.disconnect(),150)}}
+
+// ---- demo ----
+function startDemo(){
+  if(dev&&dev.gatt.connected)return;
+  K.forEach(k=>S[k]=[]);lastT=null;let t=0;
+  demo=setInterval(()=>{t+=50;const x=t/1000,a=2.5+3*Math.sin(x*3.2)*Math.exp(-(x%9)*.25),g=3*3.2*Math.cos(x*3.2)*Math.exp(-(x%9)*.25),e=a-2.5;
+    push([t,a*100,250,g*10,Math.max(-255,Math.min(255,60*e+2*g)),60*e,3,2*g,Math.sin(x)*50,3])},50);
+  setSt(true,'Mode demo');$('#bd').textContent='Stop demo'
+}
+function stopDemo(){if(demo){clearInterval(demo);demo=null;setSt(false,'Belum terhubung');$('#bd').textContent='Demo'}}
+
+// ---- grafik ----
+function plot(cv,series){
+  const r=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+  if(cv.width!==Math.round(w*r)){cv.width=Math.round(w*r);cv.height=Math.round(h*r)}
+  const c=cv.getContext('2d');c.setTransform(r,0,0,r,0,0);c.clearRect(0,0,w,h);
+  const cs=getComputedStyle(document.documentElement),col=n=>cs.getPropertyValue(n).trim();
+  const T=S.t,n=T.length,t1=n?T[n-1]:0,t0=t1-WIN;
+  let lo=Infinity,hi=-Infinity;
+  series.forEach(s=>{for(let i=0;i<n;i++)if(T[i]>=t0){const y=S[s.k][i];if(y<lo)lo=y;if(y>hi)hi=y}});
+  if(!isFinite(lo)){lo=-1;hi=1}
+  if(hi-lo<1){const m=(hi+lo)/2;lo=m-.5;hi=m+.5}
+  const pd=(hi-lo)*.12;lo-=pd;hi+=pd;
+  const Y=v=>h-(v-lo)/(hi-lo)*h,X=t=>(t-t0)/WIN*w;
+  c.font='11px system-ui';c.lineWidth=1;
+  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);c.strokeStyle=col('--ln');c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();c.fillStyle=col('--mu');c.fillText(v.toFixed(Math.abs(hi-lo)<10?1:0),3,Math.min(h-3,y-3))}
+  if(lo<0&&hi>0){c.strokeStyle=col('--mu');c.beginPath();c.moveTo(0,Y(0));c.lineTo(w,Y(0));c.stroke()}
+  series.forEach(s=>{c.strokeStyle=col(s.c);c.lineWidth=s.w||1.5;c.beginPath();let st=false;
+    for(let i=0;i<n;i++){if(T[i]<t0)continue;const x=X(T[i]),y=Y(S[s.k][i]);st?c.lineTo(x,y):(c.moveTo(x,y),st=true)}c.stroke()});
+  let lx=w-4;c.textAlign='right';series.slice().reverse().forEach(s=>{c.fillStyle=col(s.c);c.fillText(s.l,lx,12);lx-=c.measureText(s.l).width+12});c.textAlign='left';
+}
+function draw(){
+  plot($('#c1'),[{k:'tg',c:'--c4',l:'target',w:1},{k:'a',c:'--c1',l:'sudut',w:2}]);
+  plot($('#c2'),[{k:'p',c:'--c2',l:'P',w:1},{k:'i',c:'--c3',l:'I',w:1},{k:'d',c:'--c5',l:'D',w:1},{k:'o',c:'--c1',l:'output',w:2}]);
+  plot($('#c3'),[{k:'v',c:'--c3',l:'kecepatan',w:2},{k:'gy',c:'--c5',l:'gyro',w:1}]);
+  requestAnimationFrame(draw);
+}
+
+// ---- UI ----
+[['kp','Kp',1],['ki','Ki',0.1],['kd','Kd',0.1],['kv','Kv',0.05],['trim','Trim',0.1]].forEach(([c,l,st])=>{
+  const lab=document.createElement('b');lab.textContent=l;
+  const row=document.createElement('div');row.className='row';
+  const m=document.createElement('button'),p=document.createElement('button'),i=document.createElement('input');
+  m.textContent='−';p.textContent='+';i.id='in_'+c;i.type='number';i.step=st;i.inputMode='decimal';
+  const go=()=>{const v=parseFloat(i.value);if(isFinite(v))send(c+' '+v)};
+  const bump=d=>{const v=(parseFloat(i.value)||0)+d*st;i.value=+v.toFixed(3);go()};
+  m.onclick=()=>bump(-1);p.onclick=()=>bump(1);i.onchange=go;
+  row.append(m,i,p);$('#gains').append(lab,row);
+});
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>send(b.dataset.c));
+$('#bc').onclick=()=>{if(dev&&dev.gatt.connected)disconnect();else connect()};
+$('#bd').onclick=()=>demo?stopDemo():startDemo();
+$('#bp').onclick=e=>{paused=!paused;e.target.textContent=paused?'Lanjut':'Jeda'};
+draw();
+</script>
+</body>
+</html>
